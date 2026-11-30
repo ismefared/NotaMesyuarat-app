@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from 'react';
 import { SparkleIcon } from './icons';
+import { t } from '../lib/i18n';
 
 const ZIKIR_LIST = [
   {
@@ -63,7 +64,7 @@ export default function ZikirPanel() {
       <div className="zikir-head">
         <h2 className="sidebar-title zikir-title">
           <SparkleIcon size={16} />
-          Inspirasi Rohani
+          {t('Inspirasi Rohani')}
         </h2>
       </div>
 
@@ -79,7 +80,7 @@ export default function ZikirPanel() {
           <span>❖</span>
         </div>
         <p className="zikir-rumi">{zikir.rumi}</p>
-        <p className="zikir-makna">{zikir.makna}</p>
+        <p className="zikir-makna">{t(zikir.makna)}</p>
       </div>
     </div>
   );

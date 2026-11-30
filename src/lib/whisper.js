@@ -8,7 +8,7 @@
  * membantu mengelakkan gelung pengulangan (loop) pada model kecil.
  */
 import { pipeline, env } from '@huggingface/transformers';
-import { decodeMono, encodeWav, enhanceSamples, splitSamples } from './audioTools';
+import { decodeMono, enhanceSamples, splitSamples } from './audioTools';
 
 env.allowLocalModels = false;
 
@@ -71,12 +71,93 @@ function getASR(modelKey, onProgress) {
   return asrCache.promise;
 }
 
+function modelIdOf(modelKey) {
+  return MODELS[modelKey]?.id || MODELS[DEFAULT_MODEL].id;
+}
+
+/** Pilihan ASR dikongsi oleh main thread dan worker. */
+export function asrOptions(language) {
+  const options = {
+    task: 'transcribe',
+    chunk_length_s: 30,
+    stride_length_s: 5,
+    // Wajib true bersama chunking: tanpanya penyahkod tidak dapat
+    // menyelaraskan semula selepas setiap tetingkap dan menggabungkan
+    // ~25 saat pertuturan, menjatuhkan kandungan transkrip.
+    return_timestamps: true,
+  };
+  // 'auto' — biarkan Whisper mengesan bahasa. Selain itu, paksa kod.
+  if (language && language !== 'auto') {
+    options.language = language;
+    const prompt = INITIAL_PROMPTS[language];
+    if (prompt) options.prompt = prompt;
+  }
+  return options;
+}
+
+// ---- Klien worker -------------------------------------------------------
+// Inferens dijalankan dalam worker supaya thread UI tidak tersekat.
+let worker = null;
+let workerReady = false;
+let seq = 0;
+const pending = new Map();
+
+function workerSupported() {
+  return typeof Worker !== 'undefined';
+}
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./asr.worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = (event) => {
+    const { id, type } = event.data;
+    const job = pending.get(id);
+    if (!job) return;
+    if (type === 'progress') {
+      job.onProgress?.({ percent: event.data.percent, phase: event.data.phase });
+      return;
+    }
+    pending.delete(id);
+    if (type === 'ready') {
+      workerReady = true;
+      job.resolve();
+    } else if (type === 'result') {
+      job.resolve(event.data.text || '');
+    } else if (type === 'error') {
+      job.reject(new Error(event.data.message || 'ransangan worker gagal'));
+    }
+  };
+  worker.onerror = (err) => {
+    for (const job of pending.values()) {
+      job.reject(new Error(err.message || 'worker transkripsi gagal dimuatkan'));
+    }
+    pending.clear();
+    worker?.terminate();
+    worker = null;
+    workerReady = false;
+  };
+  return worker;
+}
+
+function callWorker(message, onProgress) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject, onProgress });
+    getWorker().postMessage({ id, ...message });
+  });
+}
+
 export function loadASR(onProgress, modelKey = DEFAULT_MODEL) {
+  if (workerSupported()) {
+    return callWorker({ type: 'load', modelId: modelIdOf(modelKey) }, (p) =>
+      onProgress?.({ percent: p.percent })
+    );
+  }
   return getASR(modelKey, onProgress);
 }
 
 export function isModelReady() {
-  return asrCache.promise !== null;
+  return workerReady || asrCache.promise !== null;
 }
 
 /**
@@ -135,38 +216,44 @@ export async function transcribeFlexible(
   }
 
   if (!Number.isFinite(duration) || duration <= thresholdSec) {
-    return transcribe(encodeWav(data, sampleRate), modelKey, language);
+    return transcribe(data, modelKey, language, ({ percent }) =>
+      onProgress?.({ phase: 'percent', percent })
+    );
   }
 
   const parts = splitSamples(data, sampleRate, segmentSec);
   const results = [];
   for (let i = 0; i < parts.length; i++) {
     onProgress?.({ phase: 'segment', part: i + 1, total: parts.length });
-    const text = await transcribe(encodeWav(parts[i], sampleRate), modelKey, language);
+    // Beri peluang UI dikemas kini antara segmen.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const text = await transcribe(parts[i], modelKey, language, ({ percent }) => {
+      const keseluruhan = ((i + percent / 100) / parts.length) * 100;
+      onProgress?.({ phase: 'percent', percent: Math.round(keseluruhan) });
+    });
     if (text) results.push(text);
   }
   return results.join('\n\n');
 }
 
-export async function transcribe(blob, modelKey = DEFAULT_MODEL, language = 'auto') {
+/**
+ * Terima Blob (dinyahkod dahulu) atau PCM Float32 16 kHz sedia guna.
+ * Inferens berjalan dalam worker apabila tersedia supaya UI tidak beku.
+ */
+export async function transcribe(audio, modelKey = DEFAULT_MODEL, language = 'auto', onProgress) {
+  const samples = audio instanceof Float32Array ? audio : (await decodeMono(audio)).samples;
+  const options = asrOptions(language);
+  const raw = workerSupported()
+    ? await callWorker(
+        { type: 'transcribe', modelId: modelIdOf(modelKey), samples, options },
+        onProgress
+      )
+    : await inlineTranscribe(samples, modelKey, options);
+  return cleanTranscript((raw || '').trim());
+}
+
+async function inlineTranscribe(samples, modelKey, options) {
   const asr = await getASR(modelKey);
-  const url = URL.createObjectURL(blob);
-  try {
-    const options = {
-      task: 'transcribe',
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: false,
-    };
-    // 'auto' — biarkan Whisper mengesan bahasa. Selain itu, paksa kod.
-    if (language && language !== 'auto') {
-      options.language = language;
-      const prompt = INITIAL_PROMPTS[language];
-      if (prompt) options.prompt = prompt;
-    }
-    const out = await asr(url, options);
-    return cleanTranscript((out.text || '').trim());
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const out = await asr(samples, options);
+  return out.text || '';
 }

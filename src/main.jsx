@@ -2,13 +2,16 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import { ErrorBoundary, GlobalErrorListener } from './components/ErrorBoundary.jsx';
+import { UiLangProvider } from './lib/i18n.jsx';
 import './styles.css';
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ErrorBoundary>
       <GlobalErrorListener />
-      <App />
+      <UiLangProvider>
+        <App />
+      </UiLangProvider>
     </ErrorBoundary>
   </React.StrictMode>
 );

@@ -1,0 +1,89 @@
+{
+  "fixture": "SiPAA-2026-11-25",
+  "dijana": "2026-11-25",
+  "audio": {
+    "penuh_wav": "audio/01-mesyuarat-penuh.wav",
+    "penuh_m4a": "audio/01-mesyuarat-penuh.m4a",
+    "keratan_wav": "audio/02-keratan-ujian.wav",
+    "bising_wav": "audio/03-mesyuarat-bising.wav",
+    "durasi_saat": { "penuh": 579.84, "keratan": 94.04 }
+  },
+  "metadata_borang": {
+    "tajuk": "Mesyuarat Keperluan Sistem Pengurusan Aduan Awam (SiPAA)",
+    "tarikh": "2026-11-25",
+    "masa": "09:00-11:45",
+    "lokasi": "Bilik Mesyuarat Melati, Majlis Perbandaran Seri Mutiara",
+    "organisasi": "Majlis Perbandaran Seri Mutiara (MPSM) bersama Syarikat Teknologi Nusa Sdn. Bhd.",
+    "nota": "Medan ini diisi melalui borang app, bukan disebut dalam audio. Waktu tamat 11:45 sahaja yang disebut."
+  },
+  "pembicara": [
+    { "nama": "Azlan", "peranan": "Pengerusi, Setiausaha Bahagian" },
+    { "nama": "Nurul", "peranan": "Ketua Jabatan Perkhidmatan Bandar" },
+    { "nama": "Faizal", "peranan": "Pegawai Teknologi Maklumat" },
+    { "nama": "Mei Ling", "peranan": "Ketua Projek, vendor" },
+    { "nama": "Danial", "peranan": "Penganalisis Sistem, vendor" },
+    { "nama": "Siti Aminah", "peranan": "Jabatan Kewangan" },
+    { "nama": "Ravi", "peranan": "Wakil penduduk" },
+    { "nama": "Farah", "peranan": "Setiausaha mesyuarat" }
+  ],
+  "keputusan": [
+    { "id": "D1", "teks": "Fasa 1 laman web responsif sahaja; aplikasi mudah alih dalam fasa 2.", "giliran": 8 },
+    { "id": "D2", "teks": "Notifikasi WhatsApp dalam fasa 2; SMS dan emel untuk fasa 1.", "giliran": 12 },
+    { "id": "D3", "teks": "SLA: kecemasan 30 minit tindakan pertama dan 24 jam penyelesaian; aduan biasa 3 hari bekerja.", "giliran": 17 },
+    { "id": "D4", "teks": "Migrasi data 3 tahun termasuk aduan terbuka dan fail lampiran.", "giliran": 26 },
+    { "id": "D5", "teks": "UAT bermula 18 Disember; latihan seminggu sebelum go-live; go-live 2 Februari.", "giliran": 33 },
+    { "id": "D6", "teks": "Peta aduan ikut kawasan atau jalan, bukan alamat penuh.", "giliran": 37 },
+    { "id": "D7", "teks": "Bayaran kekal dalam sistem kewangan sedia ada; tiada modul bayaran fasa 1.", "giliran": 39 },
+    { "id": "D8", "teks": "Antara muka awam dwibahasa BM/BI; antara muka pegawai BM sahaja.", "giliran": 42 }
+  ],
+  "tindakan": [
+    { "id": "A1", "tindakan": "Hantar spesifikasi medan data kewangan", "pemilik": "Siti Aminah", "tarikh_akhir": "2026-12-09", "giliran": 20 },
+    { "id": "A2", "tindakan": "Daftar API sistem kewangan dengan Unit IT", "pemilik": "Faizal", "tarikh_akhir": "2026-12-09", "giliran": 19 },
+    { "id": "A3", "tindakan": "Hantar pelan migrasi dan senarai semak keselamatan", "pemilik": "Mei Ling", "tarikh_akhir": "2026-12-02", "giliran": 28 },
+    { "id": "A4", "tindakan": "Kemas kini jadual projek", "pemilik": "Mei Ling", "tarikh_akhir": "2026-12-02", "giliran": 34 },
+    { "id": "A5", "tindakan": "Sahkan senarai pegawai UAT (10 pegawai perkhidmatan bandar, 3 kewangan)", "pemilik": "Nurul", "tarikh_akhir": "2026-12-11", "giliran": 49 },
+    { "id": "A6", "tindakan": "Sediakan ruang pelayan dan semakan keselamatan", "pemilik": "Faizal", "tarikh_akhir": "2026-12-15", "giliran": 49 }
+  ],
+  "keperluan": {
+    "fungsional": [
+      "KF-1 Pendaftaran aduan dengan nombor rujukan automatik",
+      "KF-2 Semakan status aduan oleh pengadu",
+      "KF-3 Klasifikasi aduan biasa dan kecemasan",
+      "KF-4 Penghantaran aduan kecemasan kepada pegawai bertugas dalam 30 minit",
+      "KF-5 Eskalasi automatik kepada penyelia (30 minit) dan ketua jabatan (1 jam)",
+      "KF-6 Rekod penerima tugas, masa diterima dan masa selesai",
+      "KF-7 Papan pemuka dan laporan bulanan mengikut kategori dan kos",
+      "KF-8 Integrasi API sistem kewangan",
+      "KF-9 Single sign-on untuk pegawai",
+      "KF-10 Pendaftaran orang awam dengan nombor telefon dan OTP",
+      "KF-11 Kawalan akses berasaskan peranan",
+      "KF-12 Audit trail tidak boleh dipadam",
+      "KF-13 Notifikasi SMS dan emel",
+      "KF-14 Antara muka awam dwibahasa; antara muka pegawai BM",
+      "KF-15 Peta aduan ikut kawasan atau jalan"
+    ],
+    "bukan_fungsional": [
+      "KBN-1 Masa muat halaman 2 saat",
+      "KBN-2 500 pengguna serentak",
+      "KBN-3 Uptime 99.5% sebulan",
+      "KBN-4 Load test 2 minggu sebelum go-live dengan data 3 tahun",
+      "KBN-5 Migrasi 3 tahun termasuk lampiran, anggaran 40 GB",
+      "KBN-6 Pematuhan perlindungan data peribadi",
+      "KBN-7 Dua pelayan dengan penyeimbang beban dan satu unit sandaran"
+    ],
+    "andaian": [
+      "A-1 WhatsApp dan aplikasi mudah alih ditangguhkan ke fasa 2",
+      "A-2 WhatsApp Business API memerlukan kos bulanan yang belum diperuntukkan",
+      "A-3 Bayaran kekal dalam sistem kewangan sedia ada",
+      "A-4 Ruang pusat data mencukupi untuk 40 GB tertakluk semakan keselamatan",
+      "A-5 UAT melibatkan 10 pegawai perkhidmatan bandar dan 3 pegawai kewangan"
+    ]
+  },
+  "rubrik_skor": {
+    "transkrip_wer": { "sasaran_mod_ondevice": "<= 0.15", "sasaran_mod_opencode": "<= 0.08" },
+    "keputusan": { "recall": "8/8", "precision": "tiada keputusan rekaan" },
+    "tindakan": { "lengkap_pemilik_dan_tarikh": ">= 5/6", "jumlah": "6" },
+    "keperluan": { "fungsional_ditemui": ">= 10/15", "bukan_fungsional_ditemui": ">= 5/7" },
+    "disiplin_metadata": "Medan yang tiada dalam audio mesti ditulis sebagai tidak diketahui, bukan direka"
+  }
+}

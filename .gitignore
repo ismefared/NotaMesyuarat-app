@@ -4,3 +4,14 @@ dist/
 *.log
 .env
 .env.local
+
+# ujian audio: cache penjana
+test-samples/.work/
+test-samples/**/__pycache__/
+
+# ujian regresi: cache pelayar dan hasil
+/test-samples/regression/.profile/
+/test-samples/regression/hasil/
+
+# audio mentah besar (jana semula: python3 -I test-samples/skrip/jana_audio.py)
+/test-samples/audio/*.wav

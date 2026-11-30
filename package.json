@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:regression": "node test-samples/regression/run-e2e.mjs",
+    "test:regression:full": "node test-samples/regression/run-e2e.mjs --sample full"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -17,6 +20,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "^1.59.1",
     "vite": "^7.3.8",
     "vitest": "^5.1.0"
   }

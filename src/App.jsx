@@ -10,6 +10,14 @@ import {
   setAPIKey,
   OPENCODE_MODELS,
 } from './lib/opencode';
+import {
+  getGatewayConfig,
+  setGatewayConfig,
+  listGatewayModels,
+  pickBestAudioModel,
+  transcribeWithGateway,
+} from './lib/gateway';
+import { t, useUiLang, UI_LANGS, uiLocale } from './lib/i18n';
 import { generateMinutes, transcriptToMarkdown } from './lib/minutes';
 import {
   getCloudConfig,
@@ -135,6 +143,8 @@ const STEPS = [
 ];
 
 export default function App() {
+  const { lang, setLang } = useUiLang();
+
   // rakaman
   const [isRecording, setIsRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -162,6 +172,7 @@ export default function App() {
   const [busy, setBusy] = useState(null);
   const [status, setStatus] = useState('');
   const [modelPercent, setModelPercent] = useState(null);
+  const [transcribePercent, setTranscribePercent] = useState(null);
 
   // nota & tetapan
   const [mode, setMode] = useState('minit');
@@ -172,6 +183,12 @@ export default function App() {
   const [apiKey, setKey] = useState(getAPIKey());
   const [noteModel, setNoteModel] = useState('glm-5.3-flash-free');
   const [diarize, setDiarize] = useState(false);
+
+  // gateway transkripsi sendiri (OpenAI-compatible)
+  const [gateway, setGateway] = useState(getGatewayConfig);
+  const [gatewayModels, setGatewayModels] = useState(null);
+  const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [gatewayMsg, setGatewayMsg] = useState('');
 
   // butiran mesyuarat (pilihan)
   const [details, setDetails] = useState(EMPTY_DETAILS);
@@ -201,6 +218,47 @@ export default function App() {
     setToast(msg);
     setTimeout(() => setToast(''), 2600);
   }, []);
+
+  // Amaran sebelum tutup tab semasa proses panjang (muat turun model / transkripsi).
+  useEffect(() => {
+    if (!busy) return undefined;
+    const handler = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [busy]);
+
+  const updateGateway = useCallback((patch) => {
+    setGateway((prev) => {
+      const next = { ...prev, ...patch };
+      setGatewayConfig(next);
+      return next;
+    });
+  }, []);
+
+  const loadGatewayModels = useCallback(async () => {
+    setGatewayBusy(true);
+    setGatewayMsg('');
+    try {
+      const models = await listGatewayModels(gateway.baseUrl, apiKey.trim());
+      setGatewayModels(models);
+      const best = pickBestAudioModel(models);
+      if (best) updateGateway({ model: best });
+      setGatewayMsg(
+        models.length
+          ? best
+            ? t('{n} model ditemui — dipilih: {model}.', { n: models.length, model: best })
+            : t('{n} model ditemui (tiada model audio dikesan).', { n: models.length })
+          : t('Tiada model ditemui.')
+      );
+    } catch (err) {
+      setGatewayMsg(err.message);
+    } finally {
+      setGatewayBusy(false);
+    }
+  }, [gateway.baseUrl, apiKey, updateGateway]);
 
   // Analisis kualiti audio (SNR anggaran, aras, senyap, clipping).
   // Dilangkau untuk audio sangat panjang (>30 min) bagi menjimatkan memori.
@@ -319,7 +377,7 @@ export default function App() {
       timerRef.current = setInterval(() => setElapsed((e) => e + 1), 1000);
       rafRef.current = requestAnimationFrame(drawWave);
     } catch {
-      setStatus('Tidak dapat mengakses mikrofon. Sila benarkan kebenaran mic.');
+      setStatus(t('Tidak dapat mengakses mikrofon. Sila benarkan kebenaran mic.'));
     }
   };
 
@@ -338,7 +396,7 @@ export default function App() {
     if (elapsed > 0 && elapsed <= 1800) analyseBlob(blob);
     setCurrentId(null);
     setSavedSig(null);
-    setStatus('Rakaman selesai.');
+    setStatus(t('Rakaman selesai.'));
     setStep(2);
     maybeAutoUpload(blob, name);
   };
@@ -346,7 +404,7 @@ export default function App() {
   const acceptFile = async (file) => {
     if (!file) return;
     if (!file.type.startsWith('audio/') && !file.type.startsWith('video/')) {
-      setStatus('Format fail tidak disokong. Sila guna fail audio (mp3, m4a, wav, webm, ogg).');
+      setStatus(t('Format fail tidak disokong. Sila guna fail audio (mp3, m4a, wav, webm, ogg).'));
       return;
     }
     if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -360,7 +418,7 @@ export default function App() {
     setSavedSig(null);
     setTranscript('');
     setMinutes('');
-    setStatus(`Fail "${file.name}" sedia untuk ditranskripsi.`);
+    setStatus(t('Fail "{name}" sedia untuk ditranskripsi.', { name: file.name }));
     setStep(2);
     // KL-002: baca tempoh sebenar fail (sebelum ini durationSec sentiasa 0)
     getAudioDuration(file)
@@ -389,50 +447,77 @@ export default function App() {
 
     if (source === 'opencode') {
       if (!apiKey.trim()) {
-        setStatus('Sila masukkan OpenCode API key terlebih dahulu.');
+        setStatus(t('Sila masukkan OpenCode API key terlebih dahulu.'));
         setBusy(null);
         return;
       }
-      setStatus('Mentranskripsi melalui OpenCode (Gemini)...');
+      const gunaGateway = gateway.enabled;
+      setStatus(
+        gunaGateway
+          ? t('Mentranskripsi melalui gateway...')
+          : t('Mentranskripsi melalui OpenCode (Gemini)...')
+      );
       try {
-        const text = await transcribeWithOpenCode(audioBlob, apiKey.trim(), { diarize, language });
+        const text = gunaGateway
+          ? await transcribeWithGateway(audioBlob, {
+              apiKey: apiKey.trim(),
+              baseUrl: gateway.baseUrl,
+              model: gateway.model,
+              language,
+              prompt:
+                language === 'ms'
+                  ? 'Mesyuarat dalam Bahasa Melayu. Istilah: UAT, SLA, API, SSO.'
+                  : undefined,
+            })
+          : await transcribeWithOpenCode(audioBlob, apiKey.trim(), { diarize, language });
         setTranscript(text);
-        setStatus(text ? 'Transkrip siap.' : 'Tiada suara dikesan dalam rakaman.');
+        setStatus(text ? t('Transkrip siap.') : t('Tiada suara dikesan dalam rakaman.'));
         if (text) setStep(3);
       } catch (err) {
         console.error(err);
-        setStatus(`Transkripsi OpenCode gagal: ${err.message}`);
+        setStatus(t('Transkripsi gagal: {msg}', { msg: err.message }));
       } finally {
         setBusy(null);
       }
       return;
     }
 
-    setStatus('Memuatkan model transkripsi...');
+    setStatus(t('Memuatkan model transkripsi...'));
     setModelPercent(0);
     try {
       await loadASR(({ percent }) => setModelPercent(percent), modelKey);
       setModelPercent(null);
+      setTranscribePercent(0);
       const smart = enhanceAudio || audioDuration > 900;
-      setStatus(smart ? 'Menyediakan audio...' : 'Mentranskripsi rakaman...');
+      const panjang = audioDuration > 300;
+      setStatus(
+        smart
+          ? t('Menyediakan audio...')
+          : panjang
+            ? t('Mentranskripsi rakaman... (audio panjang, mungkin mengambil beberapa minit)')
+            : t('Mentranskripsi rakaman...')
+      );
+      const onPercent = ({ percent }) => setTranscribePercent(percent);
       const text = smart
         ? await transcribeFlexible(audioBlob, modelKey, language, {
             enhance: enhanceAudio,
-            onProgress: ({ phase, part, total }) => {
-              if (phase === 'enhance') setStatus('Menambah baik audio...');
-              else if (phase === 'segment') setStatus(`Mentranskripsi bahagian ${part}/${total}...`);
+            onProgress: ({ phase, part, total, percent }) => {
+              if (phase === 'enhance') setStatus(t('Menambah baik audio...'));
+              else if (phase === 'segment') setStatus(t('Mentranskripsi bahagian {part}/{total}...', { part, total }));
+              if (typeof percent === 'number') setTranscribePercent(percent);
             },
           })
-        : await transcribe(audioBlob, modelKey, language);
+        : await transcribe(audioBlob, modelKey, language, onPercent);
       setTranscript(text);
       setStatus(text ? 'Transkrip siap.' : 'Tiada suara dikesan dalam rakaman.');
       if (text) setStep(3);
     } catch (err) {
       console.error(err);
-      setStatus('Transkripsi gagal. Sila cuba lagi.');
+      setStatus(t('Transkripsi gagal. Sila cuba lagi.'));
     } finally {
       setBusy(null);
       setModelPercent(null);
+      setTranscribePercent(null);
     }
   };
 
@@ -443,14 +528,14 @@ export default function App() {
     if (useAI) {
       if (apiKey.trim()) {
         try {
-          setStatus(`Menjana nota melalui OpenCode (${noteModel})...`);
+          setStatus(t('Menjana nota melalui OpenCode ({model})...', { model: noteModel }));
           result = await generateNotesWithOpenCode(transcript, mode, apiKey.trim(), noteModel, details);
         } catch (err) {
           console.error(err);
-          setStatus(`AI OpenCode gagal: ${err.message}. Guna kaedah pantas.`);
+          setStatus(t('AI OpenCode gagal: {msg}. Guna kaedah pantas.', { msg: err.message }));
         }
       } else {
-        setStatus('API key OpenCode tiada, guna kaedah pantas.');
+        setStatus(t('API key OpenCode tiada, guna kaedah pantas.'));
       }
     }
     if (!result) {
@@ -503,7 +588,7 @@ export default function App() {
           });
         } catch (err) {
           console.error(err);
-          showToast('Nota disimpan, tetapi audio gagal disimpan (storan penuh?).');
+          showToast(t('Nota disimpan, tetapi audio gagal disimpan (storan penuh?).'));
         }
       }
       await set(`${MEETINGS_KEY}:${id}`, item);
@@ -517,7 +602,7 @@ export default function App() {
       showToast(isUpdate ? 'Mesyuarat dikemas kini' : 'Mesyuarat disimpan');
     } catch (err) {
       console.error(err);
-      showToast(`Gagal menyimpan: ${err?.message || 'ruang storan tidak mencukupi'}`);
+      showToast(t('Gagal menyimpan: {msg}', { msg: err?.message || t('ruang storan tidak mencukupi') }));
     }
   };
 
@@ -530,7 +615,7 @@ export default function App() {
     await set(MEETINGS_KEY, ids);
     if (currentId === id) setCurrentId(null);
     await loadMeetings();
-    showToast('Mesyuarat dipadam');
+    showToast(t('Mesyuarat dipadam'));
   };
 
   const openMeeting = async (id) => {
@@ -563,7 +648,7 @@ export default function App() {
     }
     setCurrentId(id); // KL-010: simpanan seterusnya mengemas kini rekod ini
     setSavedSig(null); // DEF-FUNC-005: mesyuarat lain — butang Simpan aktif semula
-    setStatus('Dibuka daripada simpanan.');
+    setStatus(t('Dibuka daripada simpanan.'));
     setStep(3);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -571,19 +656,19 @@ export default function App() {
   const exportMinutes = () => {
     if (!minutes) return;
     download(`minit-mesyuarat-${Date.now()}.md`, minutes);
-    showToast('Fail Markdown dimuat turun');
+    showToast(t('Fail Markdown dimuat turun'));
   };
 
   const exportTranscript = () => {
     if (!transcript) return;
     download(`transkrip-${Date.now()}.md`, transcriptToMarkdown(transcript, Date.now()));
-    showToast('Transkrip dimuat turun');
+    showToast(t('Transkrip dimuat turun'));
   };
 
   const copyMinutes = async () => {
     if (!minutes) return;
     await navigator.clipboard.writeText(minutes);
-    showToast('Nota disalin');
+    showToast(t('Nota disalin'));
   };
 
   // DEF-PERF-007: eksport dimuat lengai — jsPDF (~233 kB) hanya dimuat bila diperlukan
@@ -591,14 +676,14 @@ export default function App() {
     if (!minutes) return;
     const { exportPDF } = await import('./lib/exporters');
     exportPDF(minutes, `minit-mesyuarat-${Date.now()}`);
-    showToast('PDF dimuat turun');
+    showToast(t('PDF dimuat turun'));
   };
 
   const exportMinutesWord = async () => {
     if (!minutes) return;
     const { exportWord } = await import('./lib/exporters');
     exportWord(minutes, `minit-mesyuarat-${Date.now()}`);
-    showToast('Fail Word dimuat turun');
+    showToast(t('Fail Word dimuat turun'));
   };
 
   const stepReached = { 1: true, 2: !!audioBlob, 3: !!transcript.trim() };
@@ -632,10 +717,10 @@ export default function App() {
         ref: f.href || `gdrive:${f.id}`,
       }));
       setCloudFiles(normalized);
-      if (normalized.length === 0) setCloudMsg('Tiada fail audio dalam folder awan ini.');
+      if (normalized.length === 0) setCloudMsg(t('Tiada fail audio dalam folder awan ini.'));
     } catch (err) {
       console.error(err);
-      setCloudMsg(`Gagal senarai fail: ${err.message}`);
+      setCloudMsg(t('Gagal senarai fail: {msg}', { msg: err.message }));
       setCloudFiles(null);
     } finally {
       setCloudBusy(false);
@@ -644,10 +729,10 @@ export default function App() {
 
   const downloadCloudFile = async (file) => {
     setCloudBusy(true);
-    setCloudMsg(`Memuat turun ${file.name}... 0%`);
+    setCloudMsg(t('Memuat turun {name}... {percent}%', { name: file.name, percent: 0 }));
     try {
       const blob = await downloadFromCloud(file.ref, cloudCfg, (percent) => {
-        setCloudMsg(`Memuat turun ${file.name}... ${percent}%`);
+        setCloudMsg(t('Memuat turun {name}... {percent}%', { name: file.name, percent }));
       });
       const ext = file.name.split('.').pop()?.toLowerCase();
       const mimeMap = {
@@ -661,7 +746,7 @@ export default function App() {
       acceptFile(downloaded);
     } catch (err) {
       console.error(err);
-      setCloudMsg(`Muat turun gagal: ${err.message}`);
+      setCloudMsg(t('Muat turun gagal: {msg}', { msg: err.message }));
     } finally {
       setCloudBusy(false);
     }
@@ -676,7 +761,7 @@ export default function App() {
       await fetchCloudFiles();
     } catch (err) {
       console.error(err);
-      setCloudMsg(`Gagal membuka folder: ${err.message}`);
+      setCloudMsg(t('Gagal membuka folder: {msg}', { msg: err.message }));
     } finally {
       setCloudBusy(false);
     }
@@ -688,11 +773,11 @@ export default function App() {
     try {
       await testCloud(cloudCfg);
       saveCloudConfig(cloudCfg);
-      setCloudMsg('Sambungan berjaya dan tetapan disimpan.');
-      showToast('Tetapan awan disimpan');
+      setCloudMsg(t('Sambungan berjaya dan tetapan disimpan.'));
+      showToast(t('Tetapan awan disimpan'));
     } catch (err) {
       console.error(err);
-      setCloudMsg(`Sambungan gagal: ${err.message}`);
+      setCloudMsg(t('Sambungan gagal: {msg}', { msg: err.message }));
     } finally {
       setCloudBusy(false);
     }
@@ -709,10 +794,10 @@ export default function App() {
     if (!cloudCfg.autoUpload || !isCloudConfigured(cloudCfg)) return;
     try {
       await uploadToCloud(blob, name, cloudCfg);
-      showToast(`"${name}" dimuat naik ke awan`);
+      showToast(t('"{name}" dimuat naik ke awan', { name }));
     } catch (err) {
       console.error(err);
-      showToast(`Auto-upload awan gagal: ${err.message}`);
+      showToast(t('Auto-upload awan gagal: {msg}', { msg: err.message }));
     }
   };
 
@@ -726,8 +811,8 @@ export default function App() {
         <div className="brand">
           <span className="brand-logo"><WaveformIcon size={22} /></span>
           <div className="wordmark">
-            <span className="wordmark-name">NotaMesyuarat</span>
-            <span className="wordmark-sub">Rakaman, transkrip dan minit mesyuarat — semuanya dalam satu ruang kerja.</span>
+            <span className="wordmark-name">{t('NotaMesyuarat')}</span>
+            <span className="wordmark-sub">{t('Rakaman, transkrip dan minit mesyuarat — semuanya dalam satu ruang kerja.')}</span>
           </div>
         </div>
         <div className="topbar-actions">
@@ -735,12 +820,25 @@ export default function App() {
             className="icon-button"
             onClick={() => setCloudModalOpen(true)}
             aria-haspopup="dialog"
-            aria-label="Tetapan awan"
-            title="Tetapan awan"
+            aria-label={t('Tetapan awan')}
+            title={t('Tetapan awan')}
           >
             <SettingsIcon size={17} />
           </button>
-          <div className="theme-toggle" role="radiogroup" aria-label="Tema">
+          <div className="theme-toggle" role="radiogroup" aria-label={t('Bahasa antara muka')}>
+            {UI_LANGS.map((l) => (
+              <button
+                key={l.id}
+                role="radio"
+                aria-checked={lang === l.id}
+                className={`theme-option${lang === l.id ? ' theme-active' : ''}`}
+                onClick={() => setLang(l.id)}
+              >
+                <span>{l.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="theme-toggle" role="radiogroup" aria-label={t('Tema')}>
             {[
               { id: 'system', label: 'Sistem', Icon: MonitorIcon },
               { id: 'light', label: 'Cerah', Icon: SunIcon },
@@ -754,14 +852,14 @@ export default function App() {
                 onClick={() => setTheme(tId)}
               >
                 <ThemeIcon size={15} />
-                <span>{label}</span>
+                <span>{t(label)}</span>
               </button>
             ))}
           </div>
         </div>
       </header>
 
-      <nav className="stepper-card" aria-label="Langkah kerja">
+      <nav className="stepper-card" aria-label={t('Langkah kerja')}>
         {STEPS.map(({ n, label, sub, Icon: StepIcon }, i) => {
           const state = step === n ? 'current' : stepReached[n] ? 'done' : 'locked';
           return (
@@ -776,8 +874,8 @@ export default function App() {
                 <span className="step-num">{step > n && stepReached[n] ? '✓' : n}</span>
                 <StepIcon size={18} className="step-icon" />
                 <span className="step-text">
-                  <span className="step-label">{label}</span>
-                  <span className="step-sub">{sub}</span>
+                  <span className="step-label">{t(label)}</span>
+                  <span className="step-sub">{t(sub)}</span>
                 </span>
               </button>
             </div>
@@ -790,7 +888,7 @@ export default function App() {
           {step === 1 && (
             <section className="panel">
               {/* Tab tiga mod dengan subtajuk */}
-              <div className="mode-tabs" role="tablist" aria-label="Kaedah input" onKeyDown={tablistKeyDown}>
+              <div className="mode-tabs" role="tablist" aria-label={t('Kaedah input')} onKeyDown={tablistKeyDown}>
                 {[
                   { id: 'rakam', label: 'Rakam', sub: 'Rakam terus dari mikrofon', Icon: MicIcon },
                   { id: 'upload', label: 'Muat naik fail', sub: 'Audio atau video fail', Icon: UploadIcon },
@@ -808,8 +906,8 @@ export default function App() {
                   >
                     <TabIcon size={20} className="mode-icon" />
                     <span className="mode-text">
-                      <span className="mode-label">{label}</span>
-                      <span className="mode-sub">{sub}</span>
+                      <span className="mode-label">{t(label)}</span>
+                      <span className="mode-sub">{t(sub)}</span>
                     </span>
                   </button>
                 ))}
@@ -824,25 +922,25 @@ export default function App() {
                 >
                   <NoteIcon size={16} />
                   <span className="mode-text">
-                    <span className="mode-label">Butiran mesyuarat</span>
-                    <span className="mode-sub">Lengkapkan maklumat asas mesyuarat (pilihan)</span>
+                    <span className="mode-label">{t('Butiran mesyuarat')}</span>
+                    <span className="mode-sub">{t('Lengkapkan maklumat asas mesyuarat (pilihan)')}</span>
                   </span>
                   <ChevronDownIcon size={16} className={`details-chev${detailsOpen ? ' open' : ''}`} />
                 </button>
                 {detailsOpen && (
                   <div className="details-grid">
                     <div className="details-field">
-                      <label htmlFor="d-tajuk">Tajuk mesyuarat</label>
+                      <label htmlFor="d-tajuk">{t('Tajuk mesyuarat')}</label>
                       <input
                         id="d-tajuk"
                         type="text"
-                        placeholder="Contoh: Mesyuarat Pengurusan Mingguan"
+                        placeholder={t('Contoh: Mesyuarat Pengurusan Mingguan')}
                         value={details.tajuk}
                         onChange={(e) => setDetails({ ...details, tajuk: e.target.value })}
                       />
                     </div>
                     <div className="details-field">
-                      <label htmlFor="d-tarikh">Tarikh</label>
+                      <label htmlFor="d-tarikh">{t('Tarikh')}</label>
                       <input
                         id="d-tarikh"
                         type="date"
@@ -851,50 +949,50 @@ export default function App() {
                       />
                     </div>
                     <div className="details-field">
-                      <label htmlFor="lang-detail">Bahasa</label>
+                      <label htmlFor="lang-detail">{t('Bahasa')}</label>
                       <select
                         id="lang-detail"
                         value={language}
                         onChange={(e) => setLanguage(e.target.value)}
                       >
                         {LANGUAGES.map((l) => (
-                          <option key={l.id} value={l.id}>{l.label}</option>
+                          <option key={l.id} value={l.id}>{t(l.label)}</option>
                         ))}
                       </select>
                     </div>
                     <div className="details-field">
-                      <label htmlFor="d-lokasi">Lokasi</label>
+                      <label htmlFor="d-lokasi">{t('Lokasi')}</label>
                       <input
                         id="d-lokasi"
                         type="text"
-                        placeholder="Contoh: Bilik Mesyuarat A / Zoom"
+                        placeholder={t('Contoh: Bilik Mesyuarat A / Zoom')}
                         value={details.lokasi}
                         onChange={(e) => setDetails({ ...details, lokasi: e.target.value })}
                       />
                     </div>
                     <div className="details-field">
-                      <label htmlFor="d-org">Organisasi</label>
+                      <label htmlFor="d-org">{t('Organisasi')}</label>
                       <input
                         id="d-org"
                         type="text"
-                        placeholder="Contoh: Jabatan IT"
+                        placeholder={t('Contoh: Jabatan IT')}
                         value={details.organisasi}
                         onChange={(e) => setDetails({ ...details, organisasi: e.target.value })}
                       />
                     </div>
                     <div className="details-field details-full">
-                      <label htmlFor="d-ahli">Ahli mesyuarat</label>
+                      <label htmlFor="d-ahli">{t('Ahli mesyuarat')}</label>
                       <textarea
                         id="d-ahli"
                         className="details-ahli"
-                        placeholder="Satu nama setiap baris, atau pisahkan dengan koma"
+                        placeholder={t('Satu nama setiap baris, atau pisahkan dengan koma')}
                         rows={3}
                         value={details.ahli}
                         onChange={(e) => setDetails({ ...details, ahli: e.target.value })}
                       />
                     </div>
                     <p className="hint details-full">
-                      Butiran ini akan disertakan dalam minit mesyuarat atau nota yang dijana. Kosongkan jika tidak perlu.
+                      {t('Butiran ini akan disertakan dalam minit mesyuarat atau nota yang dijana. Kosongkan jika tidak perlu.')}
                     </p>
                   </div>
                 )}
@@ -913,26 +1011,30 @@ export default function App() {
                     {isRecording ? <span className="mic-stop" /> : <span className="mic-icon" />}
                   </button>
                   <p className="record-question" aria-live="polite">
-                    {isRecording ? 'Sedang merakam...' : 'Sedia untuk merakam?'}
+                    {isRecording ? t('Sedang merakam...') : t('Sedia untuk merakam?')}
                   </p>
                   <p className="record-hint">
-                    {isRecording ? 'Tekan butang untuk berhenti.' : 'Pastikan mikrofon anda aktif.'}
+                    {isRecording ? t('Tekan butang untuk berhenti.') : t('Pastikan mikrofon anda aktif.')}
                   </p>
 
                   <div className="mic-bar">
                     <span className={`mic-status${micStatus === 'aktif' ? ' ok' : ''}`}>
                       <span className="mic-status-dot" />
-                      {micStatus === 'aktif' ? 'Mikrofon sedia' : micStatus === 'tiada' ? 'Mikrofon tidak dijumpai' : 'Mikrofon belum diaktifkan'}
+                      {micStatus === 'aktif'
+                        ? t('Mikrofon sedia')
+                        : micStatus === 'tiada'
+                          ? t('Mikrofon tidak dijumpai')
+                          : t('Mikrofon belum diaktifkan')}
                     </span>
                     <div className="mic-select-wrap">
                       <MicIcon size={15} />
                       <select
                         value={micId}
                         onChange={(e) => setMicId(e.target.value)}
-                        aria-label="Pilih mikrofon"
+                        aria-label={t('Pilih mikrofon')}
                         disabled={isRecording || mics.length === 0}
                       >
-                        <option value="">Mikrofon lalai</option>
+                        <option value="">{t('Mikrofon lalai')}</option>
                         {mics.map((m, i) => (
                           <option key={m.deviceId} value={m.deviceId}>
                             {m.label || `Mikrofon ${i + 1}`}
@@ -954,9 +1056,9 @@ export default function App() {
                   onDragLeave={() => setDragOver(false)}
                   onDrop={onDrop}
                 >
-                  <p className="upload-title">Seret & lepas fail audio di sini</p>
+                  <p className="upload-title">{t('Seret & lepas fail audio di sini')}</p>
                   <button className="btn secondary" onClick={() => fileInputRef.current?.click()}>
-                    Pilih fail
+                    {t('Pilih fail')}
                   </button>
                   <input
                     ref={fileInputRef}
@@ -965,7 +1067,7 @@ export default function App() {
                     style={{ display: 'none' }}
                     onChange={onFilePicked}
                   />
-                  <p className="hint">mp3, m4a, wav, webm, ogg, mov, mp4. Termasuk rakaman Zoom, Meet, atau video iPhone.</p>
+                  <p className="hint">{t('mp3, m4a, wav, webm, ogg, mov, mp4. Termasuk rakaman Zoom, Meet, atau video iPhone.')}</p>
                 </div>
               )}
 
@@ -975,12 +1077,12 @@ export default function App() {
                     <>
                       <p className="hint">
                         {cloudCfg.cloudType === 'gdrive'
-                          ? 'Awan Google Drive belum dikonfigurasi. Buka Tetapan Awan untuk tampal OAuth Client ID anda.'
-                          : 'Awan belum dikonfigurasi. Buka Tetapan Awan untuk masukkan URL pelayan WebDAV anda (contoh: Nextcloud).'}
+                          ? t('Awan Google Drive belum dikonfigurasi. Buka Tetapan Awan untuk tampal OAuth Client ID anda.')
+                          : t('Awan belum dikonfigurasi. Buka Tetapan Awan untuk masukkan URL pelayan WebDAV anda (contoh: Nextcloud).')}
                       </p>
                       <div className="action-row">
                         <button className="btn secondary" onClick={() => setCloudModalOpen(true)}>
-                          <SettingsIcon size={15} /> Buka Tetapan Awan
+                          <SettingsIcon size={15} /> {t('Buka Tetapan Awan')}
                         </button>
                       </div>
                     </>
@@ -988,16 +1090,16 @@ export default function App() {
                     <>
                       <div className="action-row">
                         <button className="btn secondary" onClick={() => fetchCloudFiles()} disabled={cloudBusy}>
-                          <RefreshIcon size={15} /> Segar semula
+                          <RefreshIcon size={15} /> {t('Segar semula')}
                         </button>
                         <button className="btn secondary" onClick={openCloudFolder} disabled={cloudBusy}>
-                          <FolderIcon size={15} /> Buka folder awan
+                          <FolderIcon size={15} /> {t('Buka folder awan')}
                         </button>
                         <button className="btn ghost" onClick={() => setCloudModalOpen(true)}>
-                          <SettingsIcon size={15} /> Tetapan
+                          <SettingsIcon size={15} /> {t('Tetapan')}
                         </button>
                       </div>
-                      {cloudBusy && <p className="hint status-animated"><Spinner size={12} /> Melakukan operasi awan...</p>}
+                      {cloudBusy && <p className="hint status-animated"><Spinner size={12} /> {t('Melakukan operasi awan...')}</p>}
                       {cloudMsg && <p className="hint">{cloudMsg}</p>}
                       {cloudFiles && cloudFiles.length > 0 && (
                         <ul className="cloud-list">
@@ -1013,7 +1115,7 @@ export default function App() {
                                 onClick={() => downloadCloudFile(f)}
                                 disabled={cloudBusy}
                               >
-                                <DownloadIcon size={14} /> Pilih
+                                <DownloadIcon size={14} /> {t('Pilih')}
                               </button>
                             </li>
                           ))}
@@ -1029,7 +1131,7 @@ export default function App() {
                   <p className="file-name">{audioName}</p>
                   <audio controls src={audioUrl} />
                   <button className="btn primary" onClick={() => setStep(2)}>
-                    Teruskan ke transkrip
+                    {t('Teruskan ke transkrip')}
                   </button>
                 </div>
               )}
@@ -1041,7 +1143,7 @@ export default function App() {
 
           {step === 2 && (
             <section className="panel">
-              <div className="mode-tabs" role="tablist" aria-label="Enjin transkripsi" onKeyDown={tablistKeyDown}>
+              <div className="mode-tabs" role="tablist" aria-label={t('Enjin transkripsi')} onKeyDown={tablistKeyDown}>
                 {[
                   { id: 'device', label: 'On-device', sub: 'Berjalan dalam pelayar', Icon: LaptopIcon },
                   { id: 'opencode', label: 'OpenCode', sub: 'Ketepatan tinggi (Gemini)', Icon: CloudIcon },
@@ -1055,8 +1157,8 @@ export default function App() {
                   >
                     <TabIcon size={20} className="mode-icon" />
                     <span className="mode-text">
-                      <span className="mode-label">{label}</span>
-                      <span className="mode-sub">{sub}</span>
+                      <span className="mode-label">{t(label)}</span>
+                      <span className="mode-sub">{t(sub)}</span>
                     </span>
                   </button>
                 ))}
@@ -1066,7 +1168,7 @@ export default function App() {
                 <div className="option-row">
                   <div className="field-pair">
                     <div className="field-col">
-                      <label className="field-label" htmlFor="model-select">Model</label>
+                      <label className="field-label" htmlFor="model-select">{t('Model')}</label>
                       <select
                         id="model-select"
                         value={modelKey}
@@ -1074,41 +1176,103 @@ export default function App() {
                         disabled={busy !== null}
                       >
                         {Object.entries(MODELS).map(([key, m]) => (
-                          <option key={key} value={key}>{m.label}</option>
+                          <option key={key} value={key}>{t(m.label)}</option>
                         ))}
                       </select>
                     </div>
                   </div>
-                  <p className="hint">Audio tidak dihantar ke mana-mana. Bahasa dipilih dalam Butiran mesyuarat.</p>
+                  <p className="hint">{t('Audio tidak dihantar ke mana-mana. Bahasa dipilih dalam Butiran mesyuarat.')}</p>
                 </div>
               ) : (
                 <div className="option-row">
-                  <label className="field-label" htmlFor="api-key-input">OpenCode API key</label>
+                  <label className="field-label" htmlFor="api-key-input">{t('OpenCode API key')}</label>
                   <input
                     id="api-key-input"
                     type="password"
-                    placeholder="Tampal API key anda di sini"
+                    placeholder={t('Tampal API key anda di sini')}
                     value={apiKey}
                     onChange={(e) => {
                       setKey(e.target.value);
                       setAPIKey(e.target.value);
                     }}
                   />
+
                   <label className="check-row">
-                    <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} />
-                    Kenal pasti pembicara (Pembicara 1, Pembicara 2, ...)
+                    <input
+                      type="checkbox"
+                      checked={gateway.enabled}
+                      onChange={(e) => updateGateway({ enabled: e.target.checked })}
+                    />
+                    {t('Guna gateway sendiri (/v1/audio/transcriptions)')}
                   </label>
-                  <p className="hint">Kunci disimpan dalam pelayar anda sahaja. Transkripsi melalui Gemini Flash Lite.</p>
+
+                  {gateway.enabled ? (
+                    <>
+                      <label className="field-label" htmlFor="gateway-url">{t('URL gateway')}</label>
+                      <input
+                        id="gateway-url"
+                        type="url"
+                        placeholder={t('https://llm.netbytesec.com')}
+                        value={gateway.baseUrl}
+                        onChange={(e) => updateGateway({ baseUrl: e.target.value })}
+                      />
+
+                      <label className="field-label" htmlFor="gateway-model">{t('Model audio')}</label>
+                      <div className="action-row">
+                        <input
+                          id="gateway-model"
+                          type="text"
+                          list="gateway-models"
+                          placeholder={t('whisper-1')}
+                          value={gateway.model}
+                          onChange={(e) => updateGateway({ model: e.target.value })}
+                        />
+                        <datalist id="gateway-models">
+                          {(gatewayModels || []).map((id) => <option key={id} value={id} />)}
+                        </datalist>
+                        <button
+                          className="btn secondary"
+                          onClick={loadGatewayModels}
+                          disabled={gatewayBusy || !apiKey.trim()}
+                        >
+                          {gatewayBusy ? t('Memuat...') : t('Muat senarai model')}
+                        </button>
+                      </div>
+                      {gatewayMsg && <p className="hint">{gatewayMsg}</p>}
+                      <p className="hint">
+                        {t('Audio dihantar ke gateway ini. Model audio diperlukan — model teks seperti DeepSeek/GLM tidak boleh transkripsi. Label pembicara tidak disokong.')}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <label className="check-row">
+                        <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} />
+                        {t('Kenal pasti pembicara (Pembicara 1, Pembicara 2, ...)')}
+                      </label>
+                      <p className="hint">{t('Kunci disimpan dalam pelayar anda sahaja. Transkripsi melalui Gemini Flash Lite.')}</p>
+                    </>
+                  )}
                 </div>
               )}
 
               {modelPercent !== null && (
                 <div className="model-progress">
                   <p className="hint">
-                    <Spinner size={12} /> Memuat turun model (sekali sahaja)... <strong>{modelPercent}%</strong>
+                    <Spinner size={12} /> {t('Memuat turun model (sekali sahaja)...')} <strong>{modelPercent}%</strong>
                   </p>
                   <div className="progress-bar">
                     <div style={{ width: `${modelPercent}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {busy === 'transcribe' && modelPercent === null && transcribePercent !== null && audioDuration > 120 && (
+                <div className="model-progress">
+                  <p className="hint">
+                    <Spinner size={12} /> {t('Mentranskripsi...')} <strong>{transcribePercent}%</strong>
+                  </p>
+                  <div className="progress-bar">
+                    <div style={{ width: `${transcribePercent}%` }} />
                   </div>
                 </div>
               )}
@@ -1117,18 +1281,22 @@ export default function App() {
               {audioQuality && (
                 <div className={`audio-quality quality-${audioQuality.rating}`}>
                   <p className="hint">
-                    Kualiti audio:{' '}
+                    {t('Kualiti audio:')}{' '}
                     <strong>
                       {audioQuality.rating === 'good'
-                        ? 'Baik'
+                        ? t('Baik')
                         : audioQuality.rating === 'fair'
-                          ? 'Sederhana'
-                          : 'Lemah'}
+                          ? t('Sederhana')
+                          : t('Lemah')}
                     </strong>
-                    {' '}· SNR ~{Math.round(audioQuality.snr)} dB · aras {Math.round(audioQuality.rmsDb)} dBFS · senyap {audioQuality.silencePct}%
+                    {' '}· {t('SNR ~{snr} dB · aras {rms} dBFS · senyap {silence}%', {
+                      snr: Math.round(audioQuality.snr),
+                      rms: Math.round(audioQuality.rmsDb),
+                      silence: audioQuality.silencePct,
+                    })}
                   </p>
                   <ul className="quality-tips">
-                    {audioQuality.tips.map((tip) => <li key={tip}>{tip}</li>)}
+                    {audioQuality.tips.map((tip) => <li key={tip}>{t(tip)}</li>)}
                   </ul>
                   {source === 'device' && (
                     <label className="check-row">
@@ -1138,7 +1306,7 @@ export default function App() {
                         onChange={(e) => setEnhanceAudio(e.target.checked)}
                         disabled={busy !== null}
                       />
-                      Tingkatkan audio sebelum transkripsi (tapisan bising ringan + normalisasi)
+                      {t('Tingkatkan audio sebelum transkripsi (tapisan bising ringan + normalisasi)')}
                     </label>
                   )}
                 </div>
@@ -1146,15 +1314,19 @@ export default function App() {
 
               {audioDuration > 900 && (
                 <p className="hint">
-                  Audio panjang ({Math.round(audioDuration / 60)} min) — transkripsi akan
-                  dipecahkan kepada <strong>{Math.ceil(audioDuration / 600)} bahagian</strong> secara
-                  automatik untuk mengurangkan penggunaan memori.
+                  {t(
+                    'Audio panjang ({min} min) — transkripsi akan dipecahkan kepada {parts} bahagian secara automatik untuk mengurangkan penggunaan memori.',
+                    {
+                      min: Math.round(audioDuration / 60),
+                      parts: Math.ceil(audioDuration / 600),
+                    }
+                  )}
                 </p>
               )}
 
               {busy === 'transcribe' && (
                 <ProcessTracker
-                  phases={transcribePhases}
+                  phases={transcribePhases.map((p) => ({ ...p, label: t(p.label) }))}
                   currentKey={transcribeCurrent}
                   doneKeys={transcribeCurrent === 'done' ? ['download', 'transcribe', 'done'] : ['download']}
                 />
@@ -1163,15 +1335,21 @@ export default function App() {
               <div className="action-row">
                 <BusyButton
                   busy={busy === 'transcribe'}
-                  busyLabel={modelPercent !== null ? 'Memuat model...' : 'Mentranskripsi...'}
+                  busyLabel={
+                    modelPercent !== null
+                      ? t('Memuat model...')
+                      : transcribePercent > 0
+                        ? t('Mentranskripsi... {percent}%', { percent: transcribePercent })
+                        : t('Mentranskripsi...')
+                  }
                   icon={WaveformIcon}
                   onClick={doTranscribe}
                   disabled={!audioBlob || busy !== null}
                 >
-                  Jana transkrip
+                  {t('Jana transkrip')}
                 </BusyButton>
                 <button className="btn ghost" onClick={exportTranscript} disabled={!transcript}>
-                  <DownloadIcon size={15} /> Eksport transkrip
+                  <DownloadIcon size={15} /> {t('Eksport transkrip')}
                 </button>
               </div>
 
@@ -1185,14 +1363,14 @@ export default function App() {
 
               <textarea
                 className="transcript"
-                placeholder="Transkrip akan muncul di sini. Anda boleh edit terus."
+                placeholder={t('Transkrip akan muncul di sini. Anda boleh edit terus.')}
                 value={transcript}
                 onChange={(e) => setTranscript(e.target.value)}
               />
               <p className="hint status-animated">{status}</p>
               {transcript.trim() && (
                 <button className="btn primary" onClick={() => setStep(3)}>
-                  Teruskan ke nota
+                  {t('Teruskan ke nota')}
                 </button>
               )}
             </section>
@@ -1200,7 +1378,7 @@ export default function App() {
 
           {step === 3 && (
             <section className="panel">
-              <div className="mode-tabs" role="tablist" aria-label="Jenis nota" onKeyDown={tablistKeyDown}>
+              <div className="mode-tabs" role="tablist" aria-label={t('Jenis nota')} onKeyDown={tablistKeyDown}>
                 {[
                   { id: 'minit', label: 'Minit mesyuarat', sub: 'Rumasan, keputusan, tindakan', Icon: ClipboardIcon },
                   { id: 'skop', label: 'Skop keperluan', sub: 'Draf keperluan projek', Icon: TargetIcon },
@@ -1214,8 +1392,8 @@ export default function App() {
                   >
                     <TabIcon size={20} className="mode-icon" />
                     <span className="mode-text">
-                      <span className="mode-label">{label}</span>
-                      <span className="mode-sub">{sub}</span>
+                      <span className="mode-label">{t(label)}</span>
+                      <span className="mode-sub">{t(sub)}</span>
                     </span>
                   </button>
                 ))}
@@ -1224,12 +1402,12 @@ export default function App() {
               <div className="option-row">
                 <label className="check-row">
                   <input type="checkbox" checked={useAI} onChange={(e) => setUseAI(e.target.checked)} />
-                  Jana dengan AI OpenCode
+                  {t('Jana dengan AI OpenCode')}
                 </label>
                 {useAI && (
-                  <select value={noteModel} onChange={(e) => setNoteModel(e.target.value)} disabled={busy !== null} aria-label="Model AI">
+                  <select value={noteModel} onChange={(e) => setNoteModel(e.target.value)} disabled={busy !== null} aria-label={t('Model AI')}>
                     {OPENCODE_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>{m.label}</option>
+                      <option key={m.id} value={m.id}>{t(m.label)}</option>
                     ))}
                   </select>
                 )}
@@ -1237,7 +1415,7 @@ export default function App() {
 
               {busy === 'minutes' && (
                 <ProcessTracker
-                  phases={generatePhases}
+                  phases={generatePhases.map((p) => ({ ...p, label: t(p.label) }))}
                   currentKey={generateCurrent}
                   doneKeys={generateCurrent === 'done' ? ['read', 'generate', 'done'] : ['read']}
                 />
@@ -1246,31 +1424,31 @@ export default function App() {
               <div className="action-row">
                 <BusyButton
                   busy={busy === 'minutes'}
-                  busyLabel="Menjana nota..."
+                  busyLabel={t('Menjana nota...')}
                   icon={NoteIcon}
                   onClick={doGenerate}
                   disabled={!transcript.trim() || busy !== null}
                 >
-                  Jana nota
+                  {t('Jana nota')}
                 </BusyButton>
                 {minutes && (
                   <>
-                    <button className="btn secondary" onClick={saveMeeting} disabled={!!saveDisabled}><SaveIcon size={15} /> Simpan</button>
-                    <button className="btn ghost" onClick={exportMinutesPDF}><FileIcon size={15} /> PDF</button>
-                    <button className="btn ghost" onClick={exportMinutesWord}><NoteIcon size={15} /> Word</button>
-                    <button className="btn ghost" onClick={exportMinutes}><DownloadIcon size={15} /> Markdown</button>
-                    <button className="btn ghost" onClick={copyMinutes}><CopyIcon size={15} /> Salin</button>
+                    <button className="btn secondary" onClick={saveMeeting} disabled={!!saveDisabled}><SaveIcon size={15} /> {t('Simpan')}</button>
+                    <button className="btn ghost" onClick={exportMinutesPDF}><FileIcon size={15} /> {t('PDF')}</button>
+                    <button className="btn ghost" onClick={exportMinutesWord}><NoteIcon size={15} /> {t('Word')}</button>
+                    <button className="btn ghost" onClick={exportMinutes}><DownloadIcon size={15} /> {t('Markdown')}</button>
+                    <button className="btn ghost" onClick={copyMinutes}><CopyIcon size={15} /> {t('Salin')}</button>
                   </>
                 )}
               </div>
               {currentId && audioBlob && (
-                <p className="hint">Audio disimpan bersama mesyuarat ini — buka langkah Transkrip untuk main semula.</p>
+                <p className="hint">{t('Audio disimpan bersama mesyuarat ini — buka langkah Transkrip untuk main semula.')}</p>
               )}
 
               {busy === 'minutes' && status && <p className="hint status-animated">{status}</p>}
               <textarea
                 className="minutes"
-                placeholder="Nota akan dijana di sini berdasarkan transkrip."
+                placeholder={t('Nota akan dijana di sini berdasarkan transkrip.')}
                 value={minutes}
                 onChange={(e) => setMinutes(e.target.value)}
               />
@@ -1283,7 +1461,7 @@ export default function App() {
             <div className="sidebar-head">
               <h2 className="sidebar-title">
                 <ClockIcon size={16} />
-                Mesyuarat terkini
+                {t('Mesyuarat terkini')}
               </h2>
             </div>
             {meetingsLoading ? (
@@ -1296,7 +1474,7 @@ export default function App() {
             ) : (
               meetings.length === 0 && (
                 <p className="empty-state">
-                  Belum ada mesyuarat disimpan. Jana nota, kemudian tekan Simpan untuk melihatnya di sini.
+                  {t('Belum ada mesyuarat disimpan. Jana nota, kemudian tekan Simpan untuk melihatnya di sini.')}
                 </p>
               )
             )}
@@ -1307,32 +1485,32 @@ export default function App() {
                   <span className="meeting-date">
                     <span className="meeting-day">{d.getDate()}</span>
                     <span className="meeting-month">
-                      {d.toLocaleDateString('ms-MY', { month: 'short' })}
+                      {d.toLocaleDateString(uiLocale(), { month: 'short' })}
                     </span>
                   </span>
                   <div className="meeting-info">
-                    <h3>{m.title || 'Tanpa tajuk'}</h3>
+                    <h3>{m.title || t('Tanpa tajuk')}</h3>
                     <span className="meeting-meta">
-                      {d.toLocaleTimeString('ms-MY', { hour: '2-digit', minute: '2-digit' })}
+                      {d.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}
                       {m.durationSec ? ` • ${m.durationSec >= 60 ? `${Math.round(m.durationSec / 60)} min` : `${m.durationSec} s`}` : ''}
                       {m.language ? ` • ${LANGUAGES.find((l) => l.id === m.language)?.label || m.language}` : ''}
                     </span>
                   </div>
                   <span className={`badge badge-${(m.status || 'Draf').toLowerCase()}`}>
-                    {m.status || 'Draf'}
+                    {t(m.status || 'Draf')}
                   </span>
                   <div className="kebab-wrap" onClick={(e) => e.stopPropagation()}>
                     <button
                       className="icon-button small"
-                      aria-label="Tindakan mesyuarat"
+                      aria-label={t('Tindakan mesyuarat')}
                       onClick={() => setKebabOpen(kebabOpen === m.id ? null : m.id)}
                     >
                       <KebabIcon size={15} />
                     </button>
                     {kebabOpen === m.id && (
                       <div className="kebab-menu">
-                        <button onClick={() => { openMeeting(m.id); setKebabOpen(null); }}>Buka</button>
-                        <button className="kebab-danger" onClick={() => { removeMeeting(m.id); setKebabOpen(null); }}>Padam</button>
+                        <button onClick={() => { openMeeting(m.id); setKebabOpen(null); }}>{t('Buka')}</button>
+                        <button className="kebab-danger" onClick={() => { removeMeeting(m.id); setKebabOpen(null); }}>{t('Padam')}</button>
                       </div>
                     )}
                   </div>
@@ -1349,21 +1527,21 @@ export default function App() {
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title" onKeyDown={modalTrapFocus}>
             <div className="modal-head">
               <h2 id="cloud-modal-title">
-                <CloudIcon size={16} /> Tetapan Awan
+                <CloudIcon size={16} /> {t('Tetapan Awan')}
               </h2>
-              <button className="icon-button small" onClick={() => setCloudModalOpen(false)} aria-label="Tutup">
+              <button className="icon-button small" onClick={() => setCloudModalOpen(false)} aria-label={t('Tutup')}>
                 <CloseIcon size={15} />
               </button>
             </div>
             <div className="modal-body">
-              <div className="segmented" role="tablist" aria-label="Jenis awan" onKeyDown={tablistKeyDown}>
+              <div className="segmented" role="tablist" aria-label={t('Jenis awan')} onKeyDown={tablistKeyDown}>
                 <button
                   role="tab"
                   aria-selected={cloudCfg.cloudType !== 'gdrive'}
                   className={cloudCfg.cloudType !== 'gdrive' ? 'seg-active' : ''}
                   onClick={() => updateCloudCfg('cloudType', 'webdav')}
                 >
-                  <CloudIcon size={15} /> WebDAV
+                  <CloudIcon size={15} /> {t('WebDAV')}
                 </button>
                 <button
                   role="tab"
@@ -1371,50 +1549,48 @@ export default function App() {
                   className={cloudCfg.cloudType === 'gdrive' ? 'seg-active' : ''}
                   onClick={() => updateCloudCfg('cloudType', 'gdrive')}
                 >
-                  <CloudUploadIcon size={15} /> Google Drive
+                  <CloudUploadIcon size={15} /> {t('Google Drive')}
                 </button>
               </div>
 
               {cloudCfg.cloudType === 'gdrive' ? (
                 <>
-                  <label className="field-label" htmlFor="c-gid">Google OAuth Client ID</label>
+                  <label className="field-label" htmlFor="c-gid">{t('Google OAuth Client ID')}</label>
                   <input
                     id="c-gid"
                     type="text"
-                    placeholder="xxxx.apps.googleusercontent.com"
+                    placeholder={t('xxxx.apps.googleusercontent.com')}
                     value={cloudCfg.gdriveClientId}
                     onChange={(e) => updateCloudCfg('gdriveClientId', e.target.value)}
                   />
                   <p className="hint">
-                    Cipta di Google Cloud Console: aktifkan Google Drive API, cipta OAuth Client
-                    ID (Web application), dan tambah origin ini ({window.location.origin}) pada
-                    Authorized JavaScript origins.
+                    {t('Cipta di Google Cloud Console: aktifkan Google Drive API, cipta OAuth Client ID (Web application), dan tambah origin ini ({origin}) pada Authorized JavaScript origins.', { origin: window.location.origin })}
                   </p>
                 </>
               ) : (
                 <>
-                  <label className="field-label" htmlFor="c-url">URL pelayan WebDAV</label>
+                  <label className="field-label" htmlFor="c-url">{t('URL pelayan WebDAV')}</label>
                   <input
                     id="c-url"
                     type="url"
-                    placeholder="https://awan.contoh.com/remote.php/dav/files/pengguna"
+                    placeholder={t('https://awan.contoh.com/remote.php/dav/files/pengguna')}
                     value={cloudCfg.baseUrl}
                     onChange={(e) => updateCloudCfg('baseUrl', e.target.value)}
                   />
                 </>
               )}
-              <label className="field-label" htmlFor="c-folder">Folder</label>
+              <label className="field-label" htmlFor="c-folder">{t('Folder')}</label>
               <input
                 id="c-folder"
                 type="text"
-                placeholder="notamesyuarat"
+                placeholder={t('notamesyuarat')}
                 value={cloudCfg.folder}
                 onChange={(e) => updateCloudCfg('folder', e.target.value)}
                 disabled={cloudCfg.cloudType === 'gdrive'}
               />
               {cloudCfg.cloudType !== 'gdrive' && (
                 <>
-                  <label className="field-label" htmlFor="c-user">Nama pengguna</label>
+                  <label className="field-label" htmlFor="c-user">{t('Nama pengguna')}</label>
                   <input
                     id="c-user"
                     type="text"
@@ -1422,7 +1598,7 @@ export default function App() {
                     value={cloudCfg.username}
                     onChange={(e) => updateCloudCfg('username', e.target.value)}
                   />
-                  <label className="field-label" htmlFor="c-pass">Kata laluan</label>
+                  <label className="field-label" htmlFor="c-pass">{t('Kata laluan')}</label>
                   <input
                     id="c-pass"
                     type="password"
@@ -1438,7 +1614,7 @@ export default function App() {
                   checked={cloudCfg.autoUpload}
                   onChange={(e) => updateCloudCfg('autoUpload', e.target.checked)}
                 />
-                Auto-upload audio ke awan selepas rakam atau muat naik
+                {t('Auto-upload audio ke awan selepas rakam atau muat naik')}
               </label>
               {cloudCfg.cloudType === 'gdrive' && (
                 <label className="check-row">
@@ -1453,15 +1629,15 @@ export default function App() {
               {cloudMsg && <p className="hint">{cloudMsg}</p>}
               <p className="hint">
                 {cloudCfg.cloudType === 'gdrive'
-                  ? 'Fail disimpan dalam folder "notamesyuarat" di Google Drive anda.'
-                  : 'Kredensial disimpan dalam pelayar anda sahaja. Sesuai dengan Nextcloud, ownCloud, atau mana-mana pelayan WebDAV.'}
+                  ? t('Fail disimpan dalam folder "notamesyuarat" di Google Drive anda.')
+                  : t('Kredensial disimpan dalam pelayar anda sahaja. Sesuai dengan Nextcloud, ownCloud, atau mana-mana pelayan WebDAV.')}
               </p>
             </div>
             <div className="modal-foot">
               <button className="btn primary" onClick={saveCloudSettings} disabled={cloudBusy}>
-                {cloudBusy ? 'Menguji...' : 'Uji sambungan & simpan'}
+                {cloudBusy ? t('Menguji...') : t('Uji sambungan & simpan')}
               </button>
-              <button className="btn ghost" onClick={() => setCloudModalOpen(false)}>Tutup</button>
+              <button className="btn ghost" onClick={() => setCloudModalOpen(false)}>{t('Tutup')}</button>
             </div>
           </div>
         </div>

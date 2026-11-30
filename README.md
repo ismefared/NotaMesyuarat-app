@@ -17,6 +17,7 @@ penyelesaian masalah.
 - 🎙️ Rakaman suara dengan visualisasi gelombang, atau muat naik fail audio (mp3, m4a, wav, webm, ogg — termasuk rakaman Zoom/Meet)
 - �️ Butiran mesyuarat (pilihan): tarikh, masa, lokasi, organisasi, ahli mesyuarat — diserap ke dalam nota yang dijana
 - 📜 Transkripsi automatik (Whisper on-device, Bahasa Melayu) atau transkripsi ketepatan tinggi melalui OpenCode
+- 🌐 Antara muka dwibahasa: Bahasa Melayu (lalai) dan English — dokumen yang dijana kekal dalam Bahasa Melayu
 - 🗣️ Sokongan label pembicara (Pembicara 1, Pembicara 2, ...) melalui mod OpenCode
 - 📝 Jana **Minit Mesyuarat** (butiran, rumasan, keputusan, tindakan)
 - 🎯 Jana **Draf Skop Keperluan** daripada transkrip
